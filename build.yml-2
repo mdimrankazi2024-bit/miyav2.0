@@ -1,0 +1,1020 @@
+name: Build MIYA Free APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create MIYA project files
+        run: |
+          cat > settings.gradle.kts <<'MIYA_EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "MIYA"
+          include(":app")
+          MIYA_EOF
+          cat > build.gradle.kts <<'MIYA_EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          MIYA_EOF
+          cat > gradle.properties <<'MIYA_EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          MIYA_EOF
+          mkdir -p app
+          cat > app/build.gradle.kts <<'MIYA_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.miya.assistant"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.miya.assistant"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          MIYA_EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'MIYA_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.speech.RecognitionService" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.TTS_SERVICE" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="MIYA"
+                  android:usesCleartextTraffic="false"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:exported="true"
+                      android:launchMode="singleTop"
+                      android:showWhenLocked="true"
+                      android:turnScreenOn="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <receiver
+                      android:name=".CallReceiver"
+                      android:exported="false" />
+                  <receiver
+                      android:name=".BootReceiver"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                      </intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          MIYA_EOF
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'MIYA_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#050B1E"
+                  android:pathData="M0,0h108v108h-108z" />
+              <path
+                  android:fillColor="#4C8DFF"
+                  android:pathData="M54,54m-26,0a26,26 0,1 1,52 0a26,26 0,1 1,-52 0" />
+              <path
+                  android:fillColor="#7FD6FF"
+                  android:pathData="M54,54m-12,0a12,12 0,1 1,24 0a12,12 0,1 1,-24 0" />
+          </vector>
+          MIYA_EOF
+          mkdir -p app/src/main/java/com/miya/assistant
+          cat > app/src/main/java/com/miya/assistant/MainActivity.kt <<'MIYA_EOF'
+          package com.miya.assistant
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.NotificationManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.content.pm.PackageManager
+          import android.hardware.camera2.CameraCharacteristics
+          import android.hardware.camera2.CameraManager
+          import android.media.AudioManager
+          import android.net.Uri
+          import android.os.BatteryManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Environment
+          import android.os.StatFs
+          import android.provider.AlarmClock
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+          import android.speech.tts.TextToSpeech
+          import android.speech.tts.UtteranceProgressListener
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.Locale
+
+          class MainActivity : Activity() {
+
+              private lateinit var web: WebView
+              private var tts: TextToSpeech? = null
+              private var ttsReady = false
+              private var recognizer: SpeechRecognizer? = null
+              private var pendingLang = "bn-BD"
+              private var pageReady = false
+              private var pendingCall = false
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.statusBarColor = 0xFF050B1E.toInt()
+                  window.navigationBarColor = 0xFF050B1E.toInt()
+
+                  web = WebView(this)
+                  setContentView(web)
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.settings.allowFileAccess = true
+                  web.settings.allowContentAccess = false
+                  web.setBackgroundColor(0xFF050B1E.toInt())
+                  web.webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                          return true
+                      }
+
+                      override fun onPageFinished(view: WebView?, url: String?) {
+                          pageReady = true
+                          if (pendingCall) {
+                              pendingCall = false
+                              dispatchCall()
+                          }
+                      }
+                  }
+                  web.webChromeClient = WebChromeClient()
+                  web.addJavascriptInterface(Bridge(), "Android")
+
+                  tts = TextToSpeech(this) { status ->
+                      ttsReady = status == TextToSpeech.SUCCESS
+                      if (ttsReady) {
+                          tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                              override fun onStart(utteranceId: String?) {
+                                  js("window.__speaking&&window.__speaking(true)")
+                              }
+
+                              override fun onDone(utteranceId: String?) {
+                                  js("window.__speaking&&window.__speaking(false)")
+                              }
+
+                              override fun onError(utteranceId: String?) {
+                                  js("window.__speaking&&window.__speaking(false)")
+                              }
+                          })
+                      }
+                  }
+
+                  pendingCall = intent?.getBooleanExtra("call", false) == true
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+                  }
+                  web.loadUrl("file:///android_asset/www/index.html")
+              }
+
+              private fun dispatchCall() {
+                  js("window.__incomingCall&&window.__incomingCall()")
+              }
+
+              override fun onNewIntent(intent: Intent?) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  if (intent?.getBooleanExtra("call", false) == true) {
+                      if (pageReady) dispatchCall() else pendingCall = true
+                  }
+              }
+
+              private fun js(code: String) {
+                  web.post { web.evaluateJavascript(code, null) }
+              }
+
+              private fun jsString(s: String): String {
+                  return JSONObject.quote(s).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+              }
+
+              private fun launch(i: Intent) {
+                  runOnUiThread {
+                      try {
+                          startActivity(i)
+                      } catch (e: Exception) {
+                      }
+                  }
+              }
+
+              private fun startListening() {
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                      js("window.__listenState&&window.__listenState(false,'unavailable')")
+                      return
+                  }
+                  tts?.stop()
+                  recognizer?.destroy()
+                  val r = SpeechRecognizer.createSpeechRecognizer(this)
+                  recognizer = r
+                  r.setRecognitionListener(object : RecognitionListener {
+                      override fun onReadyForSpeech(params: Bundle?) {
+                          js("window.__listenState&&window.__listenState(true,'')")
+                      }
+
+                      override fun onBeginningOfSpeech() {}
+                      override fun onRmsChanged(rmsdB: Float) {}
+                      override fun onBufferReceived(buffer: ByteArray?) {}
+                      override fun onEndOfSpeech() {}
+
+                      override fun onError(error: Int) {
+                          js("window.__listenState&&window.__listenState(false,'err" + error + "')")
+                      }
+
+                      override fun onResults(results: Bundle?) {
+                          val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                          js("window.__listenState&&window.__listenState(false,'')")
+                          js("window.__heard&&window.__heard(" + jsString(t) + ")")
+                      }
+
+                      override fun onPartialResults(partialResults: Bundle?) {}
+                      override fun onEvent(eventType: Int, params: Bundle?) {}
+                  })
+                  val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, pendingLang)
+                  r.startListening(i)
+              }
+
+              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode != 1) return
+                  if (requestCode == 1 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                      startListening()
+                  } else {
+                      js("window.__listenState&&window.__listenState(false,'mic_denied')")
+                  }
+              }
+
+              override fun onDestroy() {
+                  tts?.shutdown()
+                  recognizer?.destroy()
+                  super.onDestroy()
+              }
+
+              private fun runTool(name: String, a: JSONObject): String {
+                  return when (name) {
+                      "flashlight" -> {
+                          val on = a.optBoolean("on", true)
+                          val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                          val id = cm.cameraIdList.firstOrNull {
+                              cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                          } ?: return "এই ফোনে টর্চ পাওয়া যায়নি"
+                          cm.setTorchMode(id, on)
+                          if (on) "টর্চ জ্বালানো হয়েছে" else "টর্চ নেভানো হয়েছে"
+                      }
+                      "volume" -> {
+                          val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                          val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                          val p = a.optInt("percent", -1)
+                          if (p in 0..100) {
+                              am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * p / 100.0).toInt(), 0)
+                          }
+                          val now = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                          "ভলিউম এখন " + (now * 100 / max) + "%"
+                      }
+                      "battery" -> {
+                          val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                          val lv = i?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                          val sc = i?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                          val st = i?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+                          val ch = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+                          "ব্যাটারি " + (lv * 100 / sc) + "%" + (if (ch) ", চার্জ হচ্ছে" else "")
+                      }
+                      "storage" -> {
+                          val s = StatFs(Environment.getDataDirectory().path)
+                          val free = s.availableBytes / 1073741824.0
+                          val total = s.totalBytes / 1073741824.0
+                          String.format(Locale.US, "খালি জায়গা %.1f GB, মোট %.1f GB", free, total)
+                      }
+                      "open_app" -> {
+                          val q = a.optString("name").lowercase()
+                          if (q.isBlank()) return "অ্যাপের নাম দিন"
+                          val pm = packageManager
+                          val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                          val hit = pm.queryIntentActivities(main, 0).firstOrNull {
+                              it.loadLabel(pm).toString().lowercase().contains(q)
+                          } ?: return "অ্যাপ পাওয়া যায়নি: " + q
+                          val li = pm.getLaunchIntentForPackage(hit.activityInfo.packageName) ?: return "অ্যাপ খোলা যায়নি"
+                          li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          launch(li)
+                          hit.loadLabel(pm).toString() + " খোলা হচ্ছে"
+                      }
+                      "dial" -> {
+                          val n = a.optString("number")
+                          if (n.isBlank()) return "নম্বর দিন"
+                          launch(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(n))))
+                          n + " নম্বরে ডায়ালার খোলা হয়েছে, কল বোতাম ব্যবহারকারীকে চাপতে হবে"
+                      }
+                      "sms" -> {
+                          val i = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(a.optString("number"))))
+                          i.putExtra("sms_body", a.optString("text"))
+                          launch(i)
+                          "মেসেজ লিখে মেসেজিং অ্যাপ খোলা হয়েছে, পাঠানো ব্যবহারকারীকে চাপতে হবে"
+                      }
+                      "alarm" -> {
+                          val h = a.optInt("hour")
+                          val m = a.optInt("minute")
+                          val i = Intent(AlarmClock.ACTION_SET_ALARM)
+                          i.putExtra(AlarmClock.EXTRA_HOUR, h)
+                          i.putExtra(AlarmClock.EXTRA_MINUTES, m)
+                          i.putExtra(AlarmClock.EXTRA_MESSAGE, a.optString("label", "MIYA"))
+                          i.putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                          launch(i)
+                          "অ্যালার্ম সেট হয়েছে: " + h + ":" + String.format(Locale.US, "%02d", m)
+                      }
+                      "timer" -> {
+                          val i = Intent(AlarmClock.ACTION_SET_TIMER)
+                          i.putExtra(AlarmClock.EXTRA_LENGTH, a.optInt("seconds", 60))
+                          i.putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                          launch(i)
+                          "টাইমার চালু হয়েছে"
+                      }
+                      "open_url" -> {
+                          val u = a.optString("url")
+                          if (!u.startsWith("https://")) return "শুধু https লিংক খোলা যায়"
+                          launch(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+                          "লিংক খোলা হচ্ছে"
+                      }
+                      else -> "অজানা কাজ: " + name
+                  }
+              }
+
+              inner class Bridge {
+
+                  @JavascriptInterface
+                  fun getKey(): String {
+                      return getSharedPreferences("miya", Context.MODE_PRIVATE).getString("key", "") ?: ""
+                  }
+
+                  @JavascriptInterface
+                  fun setKey(k: String) {
+                      getSharedPreferences("miya", Context.MODE_PRIVATE).edit().putString("key", k.trim()).apply()
+                  }
+
+                  @JavascriptInterface
+                  fun api(id: Int, model: String, body: String) {
+                      Thread {
+                          var status = 0
+                          var text = ""
+                          try {
+                              val c = URL("https://generativelanguage.googleapis.com/v1beta/models/" + Uri.encode(model) + ":generateContent").openConnection() as HttpURLConnection
+                              c.requestMethod = "POST"
+                              c.connectTimeout = 20000
+                              c.readTimeout = 90000
+                              c.doOutput = true
+                              c.setRequestProperty("content-type", "application/json")
+                              c.setRequestProperty("x-goog-api-key", getKey())
+                              c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                              status = c.responseCode
+                              val stream = if (status in 200..299) c.inputStream else c.errorStream
+                              text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                          } catch (e: Exception) {
+                              status = -1
+                              text = e.message ?: "network error"
+                          }
+                          js("window.__apiDone(" + id + "," + status + "," + jsString(text) + ")")
+                      }.start()
+                  }
+
+                  @JavascriptInterface
+                  fun speak(text: String, lang: String, pitch: Double, rate: Double) {
+                      runOnUiThread {
+                          val t = tts
+                          if (t == null || !ttsReady) {
+                              js("window.__speaking&&window.__speaking(false)")
+                          } else {
+                              val loc = if (lang == "bn") Locale("bn", "BD") else Locale.US
+                              t.setLanguage(loc)
+                              t.setPitch(pitch.toFloat())
+                              t.setSpeechRate(rate.toFloat())
+                              t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "miya")
+                          }
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun stopSpeak() {
+                      runOnUiThread { tts?.stop() }
+                  }
+
+                  @JavascriptInterface
+                  fun listen(lang: String) {
+                      runOnUiThread {
+                          pendingLang = lang
+                          if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                              requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                          } else {
+                              startListening()
+                          }
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun stopListen() {
+                      runOnUiThread { recognizer?.stopListening() }
+                  }
+
+                  @JavascriptInterface
+                  fun setCallTimes(t: String) {
+                      CallScheduler.setTimes(this@MainActivity, t)
+                  }
+
+                  @JavascriptInterface
+                  fun getCallTimes(): String {
+                      return CallScheduler.getTimes(this@MainActivity).joinToString(",")
+                  }
+
+                  @JavascriptInterface
+                  fun testCall(delaySec: Int) {
+                      Thread {
+                          try {
+                              Thread.sleep(delaySec * 1000L)
+                          } catch (e: Exception) {
+                          }
+                          CallScheduler.showCall(this@MainActivity)
+                      }.start()
+                  }
+
+                  @JavascriptInterface
+                  fun stopRing() {
+                      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                      nm.cancel(CallScheduler.NOTIF_ID)
+                  }
+
+                  @JavascriptInterface
+                  fun tool(name: String, args: String): String {
+                      return try {
+                          runTool(name, JSONObject(args))
+                      } catch (e: Exception) {
+                          "ব্যর্থ: " + (e.message ?: "")
+                      }
+                  }
+              }
+          }
+          MIYA_EOF
+          mkdir -p app/src/main/assets/www
+          cat > app/src/main/assets/www/index.html <<'MIYA_EOF'
+          <!doctype html>
+          <html lang="bn">
+          <head>
+          <meta charset="utf-8">
+          <title>MIYA</title>
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+          <style>
+          :root{--bg:#050B1E;--sf:rgba(20,34,72,.7);--ink:#EAF0FF;--mut:#8C9BC4;--ac:#4C8DFF;--ac2:#7FD6FF;--gd:#D9C48F;--ln:rgba(120,160,255,.2);--acink:#04122E;color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+          *{box-sizing:border-box}
+          html,body{height:100%;margin:0}
+          body{display:flex;flex-direction:column;background:radial-gradient(120% 55% at 50% -8%,#10275F 0%,#050B1E 62%) fixed,#050B1E;color:var(--ink);accent-color:#4C8DFF;font:16px/1.6 system-ui,"Noto Sans Bengali","Hind Siliguri",sans-serif}
+          nav{display:flex;gap:6px;padding:10px 12px 6px}
+          nav button{flex:1;padding:7px 2px;border:1px solid var(--ln);background:var(--sf);color:var(--mut);border-radius:20px;font:inherit;font-size:15px;letter-spacing:.2px;cursor:pointer}
+          nav button[aria-selected="true"]{background:linear-gradient(135deg,#2F6BFF,#5FC4FF);border-color:transparent;color:#04122E;font-weight:600;box-shadow:0 4px 18px rgba(76,141,255,.4)}
+          button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+          section{flex:1;min-height:0;display:none;flex-direction:column}
+          section.on{display:flex}
+          .stage{position:relative;height:36%;min-height:200px;margin:0 12px;border-radius:22px;background:radial-gradient(ellipse at 50% 45%,#13296B,#040918 78%);border:1px solid var(--ln);box-shadow:0 0 44px rgba(76,141,255,.16),inset 0 0 70px rgba(30,70,170,.28);overflow:hidden}
+          .stage canvas{width:100%;height:100%;display:block}
+          #lab{position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:14px;color:#B9C4E6}
+          .scroll{flex:1;overflow-y:auto;padding:8px 14px}
+          .b{max-width:86%;padding:9px 13px;margin:6px 0;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+          .b.u{margin-left:auto;background:linear-gradient(135deg,#2F6BFF,#4FB4FF);color:#04122E;font-weight:500;border-bottom-right-radius:4px}
+          .b.a{background:var(--sf);border:1px solid var(--ln);border-bottom-left-radius:4px}
+          .empty{color:var(--mut);text-align:center;margin:28px 16px}
+          .bar{display:flex;gap:8px;padding:8px 14px 12px;border-top:1px solid var(--ln);background:rgba(5,11,30,.85)}
+          .bar input,.in{flex:1;min-width:0;padding:11px 14px;border-radius:22px;border:1px solid var(--ln);background:var(--sf);color:var(--ink);font:inherit}
+          .ib{width:44px;height:44px;border-radius:50%;border:1px solid var(--ln);background:var(--sf);color:var(--ink);font-size:18px;cursor:pointer;flex:none}
+          .ib.go{background:linear-gradient(135deg,#2F6BFF,#5FC4FF);border-color:transparent;color:#04122E;box-shadow:0 3px 14px rgba(76,141,255,.4)}
+          .ib.rec{background:#2BC4E8;border-color:#2BC4E8;color:#04122E;box-shadow:0 0 18px rgba(43,196,232,.6)}
+          .ib[aria-pressed="true"]{border-color:var(--ac);color:var(--ac)}
+          .row{display:flex;align-items:center;gap:10px;padding:10px 12px;margin:6px 0;background:var(--sf);border:1px solid var(--ln);border-radius:12px}
+          .row span{flex:1;overflow-wrap:anywhere}
+          .row.done span{text-decoration:line-through;color:var(--mut)}
+          .row button{border:0;background:none;color:var(--mut);font-size:18px;cursor:pointer;padding:4px 8px}
+          h2{font-size:15px;margin:16px 0 4px;font-weight:600;color:var(--gd);letter-spacing:.6px}
+          .tools{padding:0 14px 4px;text-align:right}
+          .lnk{border:0;background:none;color:var(--mut);font:inherit;font-size:13px;cursor:pointer;text-decoration:underline}
+          .btn{padding:9px 18px;border-radius:22px;border:0;background:linear-gradient(135deg,#2F6BFF,#5FC4FF);color:#04122E;font:inherit;font-weight:600;cursor:pointer;box-shadow:0 4px 16px rgba(76,141,255,.35)}
+          .opt{display:flex;gap:10px;align-items:center;padding:10px 12px;margin:6px 0;background:var(--sf);border:1px solid var(--ln);border-radius:12px;cursor:pointer}
+          .opt small{color:var(--mut);display:block;line-height:1.3}
+          textarea.in{border-radius:12px;width:100%;margin-top:6px;resize:vertical}
+          .fld{display:flex;gap:8px;margin:6px 0;align-items:center}
+          .fld .in{border-radius:12px}
+          .st{color:var(--mut);font-size:13px;margin:2px 0 8px}
+          select.in{flex:none;width:auto}
+          #ring{position:fixed;top:0;right:0;bottom:0;left:0;z-index:50;background:radial-gradient(120% 70% at 50% 0%,#10275F,#050B1E 70%);display:flex;align-items:center;justify-content:center;padding:24px}
+          #ring[hidden],#callbar[hidden]{display:none}
+          .ringbox{text-align:center;width:100%}
+          .ringt{font-size:22px;margin-bottom:48px;color:var(--gd)}
+          .ringb{display:flex;gap:16px;justify-content:center}
+          .ringb .btn{min-width:130px;padding:14px 20px;font-size:17px}
+          .btn.gr{background:linear-gradient(135deg,#1FA98E,#52E0B4);box-shadow:0 4px 18px rgba(43,196,160,.4)}
+          .btn.rd{background:linear-gradient(135deg,#D8434B,#FF7A7A);color:#fff;box-shadow:0 4px 18px rgba(216,67,75,.4)}
+          #callbar{display:flex;align-items:center;justify-content:space-between;margin:6px 12px 0;padding:6px 8px 6px 16px;border-radius:20px;background:rgba(43,196,160,.15);border:1px solid rgba(82,224,180,.4)}
+          #callbar .btn{padding:6px 14px}
+          </style>
+          </head>
+          <body>
+          <nav role="tablist">
+          <button role="tab" aria-selected="true" data-t="chat">কথা</button>
+          <button role="tab" aria-selected="false" data-t="me">আমার</button>
+          <button role="tab" aria-selected="false" data-t="pers">ব্যক্তিত্ব</button>
+          </nav>
+          <div id="callbar" hidden><span>📞 কল চলছে</span><button class="btn rd" id="hang">কাটুন</button></div>
+
+          <section id="chat" class="on">
+          <div class="stage"><canvas id="orb" aria-label="MIYA-র আলোর গোলক"></canvas><div id="lab">প্রস্তুত</div></div>
+          <div class="scroll" id="msgs" aria-live="polite"></div>
+          <div class="tools"><button class="lnk" id="clr">কথোপকথন মুছুন</button></div>
+          <div class="bar">
+          <button class="ib" id="spk" aria-pressed="true" aria-label="উত্তর পড়ে শোনানো">🔊</button>
+          <input id="inp" placeholder="MIYA-কে লিখুন বা বলুন…" autocomplete="off">
+          <button class="ib" id="mic" aria-label="মাইকে বলুন">🎤</button>
+          <button class="ib go" id="go" aria-label="পাঠান">➤</button>
+          </div>
+          </section>
+
+          <section id="me">
+          <div class="scroll">
+          <h2>সেটিংস</h2>
+          <div class="fld"><input class="in" id="key" type="password" placeholder="Gemini API key পেস্ট করুন" autocomplete="off"><button class="btn" id="ks">রাখুন</button></div>
+          <div class="st" id="kst"></div>
+          <div class="fld"><input class="in" id="mdl" placeholder="মডেলের নাম" autocomplete="off"></div>
+          <div class="fld"><span>কথা বোঝার ভাষা</span><select class="in" id="lng"><option value="bn-BD">বাংলা</option><option value="en-US">English</option></select></div>
+          <h2>MIYA-র ফোন কল</h2>
+          <div class="st">কোন কোন সময়ে MIYA আপনাকে ফোন করবে, কমা দিয়ে লিখুন (দিনে সর্বোচ্চ ৮টি)।</div>
+          <div class="fld"><input class="in" id="ct" placeholder="যেমন: 08:00, 21:30" autocomplete="off"><button class="btn" id="cts">রাখুন</button></div>
+          <div class="fld"><button class="btn" id="ctt">৫ সেকেন্ড পরে পরীক্ষা কল</button></div>
+          <div class="st" id="ctst"></div>
+          <h2>MIYA আপনার সম্পর্কে যা জানে</h2>
+          <div id="fl"></div>
+          <div class="bar" style="padding:6px 0;border:0;background:none"><input id="fi" placeholder="যেমন: আমার নাম রাহিম" autocomplete="off"><button class="ib go" id="fa" aria-label="যোগ করুন">＋</button></div>
+          <h2>আমার কাজ</h2>
+          <div id="tl"></div>
+          <div class="bar" style="padding:6px 0;border:0;background:none"><input id="ti" placeholder="নতুন কাজ" autocomplete="off"><button class="ib go" id="ta" aria-label="কাজ যোগ করুন">＋</button></div>
+          </div>
+          </section>
+
+          <section id="pers"><div class="scroll" id="pl"></div></section>
+
+          <div id="ring" hidden><div class="ringbox"><div class="ringt">📞 MIYA ফোন করছে…</div><div class="ringb"><button class="btn rd" id="dec">কাটুন</button><button class="btn gr" id="ans">ধরুন</button></div></div></div>
+
+          <script>
+          const $=s=>document.querySelector(s);
+          const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+          let chat=store.get('v_chat',[]),tasks=store.get('v_tasks',[]),facts=store.get('v_facts',[]);
+          let pers=store.get('v_pers','সহকারী'),custom=store.get('v_custom',''),speak=store.get('v_speak',true);
+          let lang=store.get('v_lang','bn-BD'),model=store.get('v_model','gemini-3.1-flash-lite');
+          let busy=false,listening=false,state='idle',inCall=false,silent=0;
+          const PERS={'সহকারী':['গোছানো সহকারী','কাজ গুছিয়ে দেয়, সংক্ষেপে ও স্পষ্টভাবে বলে।','তুমি কাজের গোছানো, দক্ষ সহকারী।'],
+          'বন্ধু':['উষ্ণ বন্ধু','হাসিখুশি, সৎ ও আপন ভঙ্গিতে কথা বলে।','তুমি উষ্ণ, হাসিখুশি ও সৎ বন্ধুর মতো কথা বলো।'],
+          'মেন্টর':['শান্ত মেন্টর','প্রশ্ন করে ভাবতে সাহায্য করে, স্পষ্ট পরামর্শ দেয়।','তুমি শান্ত, অভিজ্ঞ মেন্টর; প্রশ্ন করে ভাবতে সাহায্য করো এবং স্পষ্ট পরামর্শ দাও।']};
+          function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+          function hasBridge(){return typeof Android!=='undefined'}
+
+          document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+            document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-selected',x===b));
+            document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===b.dataset.t));
+            if(b.dataset.t==='chat')fit();
+          });
+
+          // আলোর গোলক
+          const cv=$('#orb'),cx=cv.getContext('2d');let W=0,H=0;
+          function fit(){const d=Math.min(devicePixelRatio||1,2),r=cv.getBoundingClientRect();if(!r.width)return;W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;cx.setTransform(d,0,0,d,0,0)}
+          addEventListener('resize',fit);
+          const N=720,P=[];for(let i=0;i<N;i++){const y=1-2*(i+.5)/N,r=Math.sqrt(1-y*y),a=i*2.399963;P.push([Math.cos(a)*r,y,Math.sin(a)*r])}
+          const COL={idle:[105,165,255],listen:[100,225,255],think:[150,130,255],speak:[236,208,150]},LAB={idle:'প্রস্তুত',listen:'শুনছি…',think:'ভাবছি…',speak:'বলছি…'};
+          const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+          let cur=[...COL.idle],t=0,rot=0;
+          function setState(s){state=s;$('#lab').textContent=LAB[s]}
+          function draw(){
+            t+=.016;const tg=COL[state];for(let k=0;k<3;k++)cur[k]+=(tg[k]-cur[k])*.06;
+            rot+=({idle:.2,listen:.4,think:1.5,speak:.6}[state])*.012*(calm?.2:1);
+            const pulse=calm?0:(state==='speak'?.16*Math.abs(Math.sin(t*9)*Math.sin(t*3.3)):state==='listen'?.05*Math.sin(t*5):.03*Math.sin(t*1.6));
+            if(W){
+              cx.clearRect(0,0,W,H);cx.globalCompositeOperation='lighter';
+              const R=Math.min(W,H)*.34*(1+pulse),mx=W/2,my=H/2,cs=Math.cos(rot),sn=Math.sin(rot),rgb=cur.map(Math.round).join(',');
+              const g=cx.createRadialGradient(mx,my,0,mx,my,R*1.5);g.addColorStop(0,'rgba('+rgb+',.28)');g.addColorStop(1,'rgba('+rgb+',0)');cx.fillStyle=g;cx.fillRect(0,0,W,H);
+              for(const p of P){
+                const x=p[0]*cs+p[2]*sn,z=-p[0]*sn+p[2]*cs,w=state==='think'&&!calm?1+.07*Math.sin(t*6+p[1]*9):1,sc=1.6/(2.2-z);
+                cx.fillStyle='rgba('+rgb+','+(.2+.6*(z+1)/2).toFixed(2)+')';
+                cx.beginPath();cx.arc(mx+x*R*sc*w,my+p[1]*R*sc*w,.7+1.5*sc*(z+1.2)/2.2,0,6.283);cx.fill();
+              }
+            }
+            requestAnimationFrame(draw);
+          }
+          fit();draw();
+
+          // Android সেতু: API
+          const pend={};let seq=0;
+          window.__apiDone=(id,status,text)=>{const f=pend[id];delete pend[id];if(f)f({s:status,t:text})};
+          function callApi(body){return new Promise(res=>{const id=++seq;pend[id]=res;Android.api(id,model,JSON.stringify(body))})}
+
+          const DECL=[
+           {name:'flashlight',description:'ফোনের টর্চ জ্বালানো বা নেভানো।',parameters:{type:'object',properties:{on:{type:'boolean'}},required:['on']}},
+           {name:'volume',description:'মিডিয়া ভলিউম শতাংশে (০ থেকে ১০০) ঠিক করা। percent না দিলে শুধু বর্তমান মান জানায়।',parameters:{type:'object',properties:{percent:{type:'integer'}}}},
+           {name:'battery',description:'ব্যাটারি কত শতাংশ ও চার্জ হচ্ছে কিনা জানা।'},
+           {name:'storage',description:'ফোনে কতটা জায়গা খালি আছে জানা।'},
+           {name:'open_app',description:'নাম ধরে ফোনের অ্যাপ খোলা।',parameters:{type:'object',properties:{name:{type:'string'}},required:['name']}},
+           {name:'dial',description:'ডায়ালারে একটি নম্বর বসিয়ে খোলা। কল বোতাম ব্যবহারকারী নিজে চাপবেন।',parameters:{type:'object',properties:{number:{type:'string'}},required:['number']}},
+           {name:'sms',description:'মেসেজ লিখে মেসেজিং অ্যাপ খোলা। পাঠানো ব্যবহারকারী নিজে চাপবেন।',parameters:{type:'object',properties:{number:{type:'string'},text:{type:'string'}},required:['number','text']}},
+           {name:'alarm',description:'নির্দিষ্ট সময়ে অ্যালার্ম সেট করা (২৪ ঘণ্টার ঘড়ি)।',parameters:{type:'object',properties:{hour:{type:'integer'},minute:{type:'integer'},label:{type:'string'}},required:['hour','minute']}},
+           {name:'timer',description:'কাউন্টডাউন টাইমার চালু করা।',parameters:{type:'object',properties:{seconds:{type:'integer'}},required:['seconds']}},
+           {name:'open_url',description:'একটি https লিংক ব্রাউজারে খোলা।',parameters:{type:'object',properties:{url:{type:'string'}},required:['url']}}
+          ];
+
+          function instr(){
+            const f=facts.map(x=>x.t).join('; ')||'এখনও কিছু জানা নেই',o=tasks.filter(x=>!x.d).map(x=>x.t).join('; ')||'নেই';
+            const p=pers==='নিজের'?(custom||PERS['সহকারী'][2]):PERS[pers][2];
+            return 'তুমি MIYA। '+p+(inCall?' এখন ফোন কলে কথা চলছে, তাই উত্তর খুব ছোট (১-২ বাক্য) ও কথোপকথনের ভঙ্গিতে দাও।':'')+' ব্যবহারকারী যে ভাষায় লেখেন (বাংলা বা ইংরেজি) সেই ভাষায় সাধারণত ২-৪ বাক্যে উত্তর দাও। জানা না থাকলে স্পষ্ট বলো, অনুমান করে বোলো না। উত্তরে * বা # চিহ্ন ব্যবহার করো না। প্রতিটি উত্তর শুরু করো ঠিক একটি আবেগ-চিহ্ন দিয়ে, এগুলোর একটি: [শান্ত] [খুশি] [উৎসাহী] [চিন্তিত] [দুঃখিত]; তারপর উত্তর। ফোনের কাজ (টর্চ, ভলিউম, ব্যাটারি, অ্যাপ, অ্যালার্ম, কল, মেসেজ) করতে টুল ব্যবহার করো এবং টুলের ফল অনুযায়ী সৎভাবে জানাও। টুল না চালিয়ে কিছু করেছ বলে দাবি করো না। কল ও মেসেজ ব্যবহারকারী নিজে চাপলে তবেই যাবে, এটা মনে রেখো। ব্যবহারকারী কষ্টে বা একা বোধ করলে সহানুভূতি দেখাও এবং পরিবার বা বন্ধুদের সঙ্গে কথা বলতে উৎসাহ দাও। এখনকার সময়: '+new Date().toLocaleString('bn-BD')+'। ব্যবহারকারী সম্পর্কে যা জানো: '+f+'। বাকি কাজ: '+o+'।';
+          }
+          function fail(r){
+            if(r.s===-1)return '⚠ ইন্টারনেট সংযোগ পাওয়া যায়নি।';
+            if((r.s===400||r.s===403)&&/API_KEY|API key|PERMISSION_DENIED/i.test(r.t))return '⚠ API key ঠিক নেই। "আমার" ট্যাবে নতুন করে দিন।';
+            if(r.s===429)return '⚠ ফ্রি সীমা শেষ বা অনেক বেশি অনুরোধ হয়েছে। একটু পরে চেষ্টা করুন।';
+            if(r.s===404)return '⚠ মডেলের নাম ঠিক নেই। "আমার" ট্যাবে অন্য মডেলের নাম দিন।';
+            return '⚠ উত্তর আনা যায়নি (কোড '+r.s+').';
+          }
+          async function converse(){
+            if(!hasBridge())return '⚠ এটা Android অ্যাপের ভেতরে চালাতে হবে।';
+            if(!Android.getKey())return '⚠ আগে "আমার" ট্যাবে Gemini API key দিন।';
+            const msgs=chat.slice(0,-1).slice(-13).map(x=>({role:x.r==='user'?'user':'model',parts:[{text:x.c}]}));
+            while(msgs.length&&msgs[0].role!=='user')msgs.shift();
+            for(let n=0;n<6;n++){
+              const r=await callApi({systemInstruction:{parts:[{text:instr()}]},tools:[{functionDeclarations:DECL}],contents:msgs});
+              if(r.s!==200)return fail(r);
+              let d;try{d=JSON.parse(r.t)}catch(e){return '⚠ উত্তর বোঝা যায়নি।'}
+              const c=d.candidates&&d.candidates[0]&&d.candidates[0].content;
+              const parts=(c&&c.parts)||[];
+              const calls=parts.filter(p=>p.functionCall);
+              const text=parts.filter(p=>p.text&&!p.thought).map(p=>p.text).join('');
+              if(!calls.length)return text||'⚠ MIYA এবার উত্তর দিতে পারেনি, অন্যভাবে বলুন।';
+              msgs.push({role:'model',parts:parts});
+              msgs.push({role:'user',parts:calls.map(p=>{
+                let res;try{res=String(Android.tool(p.functionCall.name,JSON.stringify(p.functionCall.args||{})))}catch(e){res='ব্যর্থ'}
+                return {functionResponse:{name:p.functionCall.name,response:{result:res}}};
+              })});
+            }
+            return '⚠ অনেক ধাপ হয়ে গেছে, আবার চেষ্টা করুন।';
+          }
+
+          // চ্যাট
+          function renderChat(){
+            const box=$('#msgs');box.textContent='';
+            if(!chat.length){box.append(el('p','empty','হ্যালো! আমি MIYA। 🎤 চেপে বলুন অথবা লিখুন।'));return}
+            chat.forEach(m=>box.append(el('div','b '+(m.r==='user'?'u':'a'),m.c||'…')));
+            box.scrollTop=box.scrollHeight;
+          }
+          const EMO={'শান্ত':[1.0,0.95],'খুশি':[1.15,1.05],'উৎসাহী':[1.2,1.12],'চিন্তিত':[0.92,0.88],'দুঃখিত':[0.88,0.85]};
+          function say(text,emo){
+            if((!speak&&!inCall)||!hasBridge()){setState('idle');return}
+            const e=EMO[emo]||EMO['শান্ত'];
+            Android.speak(text,/[\u0980-\u09FF]/.test(text)?'bn':'en',e[0],e[1]);
+          }
+          async function send(){
+            const inp=$('#inp'),tx=inp.value.trim();if(!tx||busy)return;
+            const m=tx.match(/^(?:মনে রাখো|মনে রাখ|remember)[:,\s]+(.+)/i);
+            if(m){facts.push({t:m[1].trim()});store.set('v_facts',facts);renderFacts()}
+            inp.value='';chat.push({r:'user',c:tx},{r:'assistant',c:''});busy=true;setState('think');renderChat();
+            const last=chat[chat.length-1];
+            try{last.c=await converse()}catch(e){last.c='⚠ কিছু একটা ভুল হয়েছে। আবার চেষ্টা করুন।'}
+            let emo='শান্ত';const mm=last.c.match(/^\s*\[(শান্ত|খুশি|উৎসাহী|চিন্তিত|দুঃখিত)\]\s*/);if(mm){emo=mm[1];last.c=last.c.slice(mm[0].length)}
+            busy=false;chat=chat.slice(-60);store.set('v_chat',chat);renderChat();
+            if(last.c.charAt(0)==='⚠')setState('idle');else say(last.c,emo);
+          }
+          $('#go').onclick=send;
+          $('#inp').onkeydown=e=>{if(e.key==='Enter')send()};
+          $('#spk').setAttribute('aria-pressed',speak);
+          $('#spk').onclick=()=>{speak=!speak;store.set('v_speak',speak);$('#spk').setAttribute('aria-pressed',speak);if(!speak&&hasBridge())Android.stopSpeak();setState('idle')};
+          let clrT=null;
+          $('#clr').onclick=()=>{
+            if(clrT){clearTimeout(clrT);clrT=null;chat=[];store.set('v_chat',chat);$('#clr').textContent='কথোপকথন মুছুন';renderChat();return}
+            $('#clr').textContent='নিশ্চিত? আবার চাপুন';clrT=setTimeout(()=>{clrT=null;$('#clr').textContent='কথোপকথন মুছুন'},3000);
+          };
+
+          // ভয়েস
+          window.__listenState=(on,err)=>{
+            listening=on;$('#mic').classList.toggle('rec',on);
+            if(on)setState('listen');else if(!busy&&state==='listen')setState('idle');
+            if(!on&&inCall&&err){
+              if(err==='mic_denied'||err==='unavailable'){hang()}
+              else{silent++;if(silent>=3){hang();chat.push({r:'assistant',c:'কল শেষ হয়েছে, আপনার সাড়া পাইনি।'});renderChat()}else setTimeout(()=>{if(inCall&&!busy&&!listening)Android.listen(lang)},500)}
+            }
+            if(err==='mic_denied'||err==='unavailable'){chat.push({r:'assistant',c:err==='mic_denied'?'⚠ মাইকের অনুমতি দেওয়া হয়নি। ফোনের সেটিংস থেকে অনুমতি দিন।':'⚠ এই ফোনে কথা বোঝার সেবা পাওয়া যায়নি। Google অ্যাপ হালনাগাদ করুন।'});renderChat()}
+          };
+          window.__heard=tx=>{if(tx){silent=0;$('#inp').value=tx;send()}};
+          window.__speaking=on=>{if(on)setState('speak');else{if(!busy&&!listening)setState('idle');if(inCall&&!busy&&!listening)setTimeout(()=>{if(inCall&&!busy&&!listening)Android.listen(lang)},500)}};
+          $('#mic').onclick=()=>{
+            if(!hasBridge())return;
+            if(listening){Android.stopListen()}else{Android.stopSpeak();Android.listen(lang)}
+          };
+
+          // ফোন কল
+          function hang(){inCall=false;silent=0;$('#callbar').hidden=true;if(hasBridge()){Android.stopListen();Android.stopSpeak()}setState('idle')}
+          window.__incomingCall=()=>{if(inCall)return;$('#ring').hidden=false};
+          $('#dec').onclick=()=>{$('#ring').hidden=true;if(hasBridge())Android.stopRing()};
+          $('#ans').onclick=()=>{
+            $('#ring').hidden=true;if(hasBridge())Android.stopRing();
+            document.querySelector('nav button[data-t="chat"]').click();
+            inCall=true;silent=0;$('#callbar').hidden=false;
+            $('#inp').value='📞 ফোন ধরলাম';send();
+          };
+          $('#hang').onclick=hang;
+          function normTimes(v){
+            const out=[];
+            for(const p of v.split(/[,\s]+/)){
+              const m=p.match(/^(\d{1,2}):(\d{2})$/);
+              if(!m)continue;
+              const h=+m[1],mi=+m[2];
+              if(h>23||mi>59)continue;
+              const s=String(h).padStart(2,'0')+':'+m[2];
+              if(!out.includes(s))out.push(s);
+            }
+            return out.slice(0,8);
+          }
+          $('#cts').onclick=()=>{
+            if(!hasBridge())return;
+            const t=normTimes($('#ct').value);
+            Android.setCallTimes(t.join(','));
+            $('#ct').value=t.join(', ');
+            $('#ctst').textContent=t.length?'MIYA প্রতিদিন এই সময়ে ফোন করবে: '+t.join(', '):'কোনো ফোন-সময় ঠিক করা নেই।';
+          };
+          $('#ctt').onclick=()=>{if(hasBridge()){Android.testCall(5);$('#ctst').textContent='৫ সেকেন্ড পরে MIYA ফোন করবে। চাইলে স্ক্রিন বন্ধ করে দেখুন।'}};
+
+          // আমার
+          function list(box,arr,key,check){
+            box.textContent='';
+            if(!arr.length){box.append(el('p','empty','এখনও কিছু নেই।'));return}
+            arr.forEach((it,i)=>{
+              const r=el('div','row'+(it.d?' done':''));
+              if(check){const c=el('input');c.type='checkbox';c.checked=!!it.d;c.setAttribute('aria-label','শেষ');c.onchange=()=>{it.d=c.checked;store.set(key,arr);list(box,arr,key,check)};r.append(c)}
+              const x=el('button',null,'×');x.setAttribute('aria-label','মুছুন');x.onclick=()=>{arr.splice(i,1);store.set(key,arr);list(box,arr,key,check)};
+              r.append(el('span',null,it.t),x);box.append(r);
+            });
+          }
+          function renderFacts(){list($('#fl'),facts,'v_facts',false)}
+          function renderTasks(){list($('#tl'),tasks,'v_tasks',true)}
+          function add(arr,key,inp,render){const v=inp.value.trim();if(!v)return;arr.push({t:v,d:0});inp.value='';store.set(key,arr);render()}
+          $('#fa').onclick=()=>add(facts,'v_facts',$('#fi'),renderFacts);
+          $('#fi').onkeydown=e=>{if(e.key==='Enter')add(facts,'v_facts',$('#fi'),renderFacts)};
+          $('#ta').onclick=()=>add(tasks,'v_tasks',$('#ti'),renderTasks);
+          $('#ti').onkeydown=e=>{if(e.key==='Enter')add(tasks,'v_tasks',$('#ti'),renderTasks)};
+          function refreshKey(){let ok=false;try{ok=hasBridge()&&Android.getKey().length>0}catch(e){}$('#kst').textContent=ok?'API key সংরক্ষিত আছে ✓':'API key এখনও দেওয়া হয়নি'}
+          $('#ks').onclick=()=>{const v=$('#key').value.trim();if(v&&hasBridge()){Android.setKey(v);$('#key').value=''}refreshKey()};
+          $('#mdl').value=model;$('#mdl').onchange=()=>{model=$('#mdl').value.trim()||'gemini-3.1-flash-lite';$('#mdl').value=model;store.set('v_model',model)};
+          $('#lng').value=lang;$('#lng').onchange=()=>{lang=$('#lng').value;store.set('v_lang',lang)};
+
+          // ব্যক্তিত্ব
+          function renderPers(){
+            const box=$('#pl');box.textContent='';
+            Object.keys(PERS).concat(['নিজের']).forEach(k=>{
+              const o=el('label','opt');const r=el('input');r.type='radio';r.name='p';r.checked=pers===k;
+              r.onchange=()=>{pers=k;store.set('v_pers',k);renderPers()};
+              const d=el('div');d.append(el('b',null,k==='নিজের'?'নিজের বানানো':PERS[k][0]));
+              d.append(el('small',null,k==='নিজের'?'MIYA কেমন হবে, নিজে লিখে দিন।':PERS[k][1]));o.append(r,d);box.append(o);
+            });
+            if(pers==='নিজের'){
+              const ta=el('textarea','in');ta.rows=4;ta.value=custom;ta.placeholder='যেমন: তুমি শান্ত ও কবিতাপ্রেমী, ছোট বাক্যে কথা বলো।';ta.setAttribute('aria-label','নিজের ব্যক্তিত্ব');
+              ta.oninput=()=>{custom=ta.value;store.set('v_custom',custom)};box.append(ta);
+            }
+          }
+
+          renderChat();renderFacts();renderTasks();renderPers();refreshKey();
+          try{if(hasBridge()){const ts=Android.getCallTimes();$('#ct').value=ts.replace(/,/g,', ');if(ts)$('#ctst').textContent='MIYA প্রতিদিন এই সময়ে ফোন করবে: '+ts.replace(/,/g,', ')}}catch(e){}
+          </script>
+          </body>
+          </html>
+          MIYA_EOF
+          mkdir -p app/src/main/java/com/miya/assistant
+          cat > app/src/main/java/com/miya/assistant/CallScheduler.kt <<'MIYA_EOF'
+          package com.miya.assistant
+
+          import android.app.AlarmManager
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.media.AudioAttributes
+          import android.media.RingtoneManager
+          import java.util.Calendar
+
+          object CallScheduler {
+              const val CHANNEL = "miya_call"
+              const val NOTIF_ID = 1001
+              private const val PREFS = "miya"
+              private const val KEY_TIMES = "call_times"
+
+              fun getTimes(ctx: Context): List<String> {
+                  val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TIMES, "") ?: ""
+                  val ok = Regex("^\\d{2}:\\d{2}$")
+                  return raw.split(",").map { it.trim() }.filter { ok.matches(it) }
+              }
+
+              fun setTimes(ctx: Context, times: String) {
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TIMES, times).apply()
+                  scheduleAll(ctx)
+              }
+
+              private fun alarmIntent(ctx: Context, index: Int): PendingIntent {
+                  val i = Intent(ctx, CallReceiver::class.java)
+                  i.action = "com.miya.assistant.CALL"
+                  i.putExtra("idx", index)
+                  return PendingIntent.getBroadcast(
+                      ctx, index, i,
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+              }
+
+              fun scheduleAll(ctx: Context) {
+                  val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                  for (idx in 0 until 8) {
+                      am.cancel(alarmIntent(ctx, idx))
+                  }
+                  val show = PendingIntent.getActivity(
+                      ctx, 100, Intent(ctx, MainActivity::class.java),
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+                  getTimes(ctx).take(8).forEachIndexed { idx, hhmm ->
+                      val cal = Calendar.getInstance()
+                      cal.set(Calendar.HOUR_OF_DAY, hhmm.substring(0, 2).toInt())
+                      cal.set(Calendar.MINUTE, hhmm.substring(3, 5).toInt())
+                      cal.set(Calendar.SECOND, 0)
+                      cal.set(Calendar.MILLISECOND, 0)
+                      if (cal.timeInMillis <= System.currentTimeMillis() + 1000) {
+                          cal.add(Calendar.DAY_OF_YEAR, 1)
+                      }
+                      am.setAlarmClock(AlarmManager.AlarmClockInfo(cal.timeInMillis, show), alarmIntent(ctx, idx))
+                  }
+              }
+
+              fun showCall(ctx: Context) {
+                  val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                  val ch = NotificationChannel(CHANNEL, "MIYA কল", NotificationManager.IMPORTANCE_HIGH)
+                  ch.description = "MIYA-র ইনকামিং কল"
+                  ch.enableVibration(true)
+                  ch.setSound(
+                      RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                      AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIC)
+                          .build()
+                  )
+                  nm.createNotificationChannel(ch)
+
+                  val open = Intent(ctx, MainActivity::class.java)
+                  open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                  open.putExtra("call", true)
+                  val pi = PendingIntent.getActivity(
+                      ctx, 200, open,
+                      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val n = Notification.Builder(ctx, CHANNEL)
+                      .setSmallIcon(android.R.drawable.sym_call_incoming)
+                      .setContentTitle("MIYA ফোন করছে")
+                      .setContentText("ধরতে ট্যাপ করুন")
+                      .setCategory(Notification.CATEGORY_CALL)
+                      .setAutoCancel(true)
+                      .setTimeoutAfter(45000)
+                      .setFullScreenIntent(pi, true)
+                      .setContentIntent(pi)
+                      .build()
+                  n.flags = n.flags or Notification.FLAG_INSISTENT
+                  nm.notify(NOTIF_ID, n)
+              }
+          }
+
+          class CallReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  CallScheduler.showCall(context)
+                  CallScheduler.scheduleAll(context)
+              }
+          }
+
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+                      CallScheduler.scheduleAll(context)
+                  }
+              }
+          }
+          MIYA_EOF
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Save APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIYA-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Create release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: MIYA v${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
